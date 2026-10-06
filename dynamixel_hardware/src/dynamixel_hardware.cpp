@@ -40,6 +40,26 @@ constexpr const char * kPresentSpeedItem = "Present_Speed";
 constexpr const char * kPresentCurrentItem = "Present_Current";
 constexpr const char * kPresentLoadItem = "Present_Load";
 constexpr const char * kPresentTemperatureItem = "Present_Temperature";
+constexpr uint16_t kModelNumberXH430W350 = 1000;
+constexpr uint16_t kModelNumberXH540W270 = 1100;
+constexpr uint16_t kModelNumberPROH42020S300R = 51200;
+constexpr uint16_t kModelNumberPROH42020S300RA = 51201;
+
+double get_torque_constant_nm_per_ampere(uint16_t model_number)
+{
+  switch (model_number) {
+    case kModelNumberXH540W270:
+      return 2.020;
+    case kModelNumberXH430W350:
+      return 2.615;
+    case kModelNumberPROH42020S300R:
+    case kModelNumberPROH42020S300RA:
+      return 3.400;
+    default:
+      return 0.0;
+  }
+}
+
 constexpr const char * const kExtraJointParameters[] = {
   "Profile_Velocity", "Profile_Acceleration", "Position_P_Gain", "Position_I_Gain",
   "Position_D_Gain",  "Velocity_P_Gain",      "Velocity_I_Gain", "Return_Delay_Time", "Drive_Mode"
@@ -57,20 +77,25 @@ CallbackReturn DynamixelHardware::on_init(const hardware_interface::HardwareInfo
   mimic_joint_ids_.resize(info_.joints.size(), 0);
   mimic_joint_multiplier_.resize(info_.joints.size(), 0.0);
   joint_gearing_.resize(info.joints.size(), 0.0);
+  joint_torque_constant_.resize(info.joints.size(), 0.0);
   position_mode_.resize(info.joints.size(), "");
   joint_goal_current_.resize(info.joints.size(), 0.0);
+  joint_model_numbers_.resize(info_.joints.size(), 0);
 
   for (uint i = 0; i < info_.joints.size(); i++) {
     joint_ids_[i] = std::stoi(info_.joints[i].parameters.at("id"));
     joints_[i].state.position = std::numeric_limits<double>::quiet_NaN();
     joints_[i].state.velocity = std::numeric_limits<double>::quiet_NaN();
     joints_[i].state.effort = std::numeric_limits<double>::quiet_NaN();
+    joints_[i].state.torque = std::numeric_limits<double>::quiet_NaN();
     joints_[i].command.position = std::numeric_limits<double>::quiet_NaN();
     joints_[i].command.velocity = std::numeric_limits<double>::quiet_NaN();
     joints_[i].command.effort = std::numeric_limits<double>::quiet_NaN();
+    joints_[i].command.torque = std::numeric_limits<double>::quiet_NaN();
     joints_[i].prev_command.position = joints_[i].command.position;
     joints_[i].prev_command.velocity = joints_[i].command.velocity;
     joints_[i].prev_command.effort = joints_[i].command.effort;
+    joints_[i].prev_command.torque = joints_[i].command.torque;
 
     auto it = info_.joints[i].parameters.find("mimic");
     if (it != info_.joints[i].parameters.end()) {
@@ -154,6 +179,19 @@ CallbackReturn DynamixelHardware::on_init(const hardware_interface::HardwareInfo
     if (!dynamixel_workbench_.ping(joint_ids_[i], &model_number, &log)) {
       RCLCPP_FATAL(rclcpp::get_logger(kDynamixelHardware), "%s", log);
       return CallbackReturn::ERROR;
+    }
+    joint_model_numbers_[i] = model_number;
+    joint_torque_constant_[i] = get_torque_constant_nm_per_ampere(model_number);
+    if (joint_torque_constant_[i] <= 0.0) {
+      RCLCPP_WARN(
+        rclcpp::get_logger(kDynamixelHardware),
+        "Motor %d model %u has no configured torque constant; torque state will remain 0.0",
+        i + 1, model_number);
+    } else {
+      RCLCPP_INFO(
+        rclcpp::get_logger(kDynamixelHardware),
+        "Motor %d model %u torque constant: %.3f Nm/A", i + 1, model_number,
+        joint_torque_constant_[i]);
     }
   }
 
@@ -356,6 +394,8 @@ std::vector<hardware_interface::StateInterface> DynamixelHardware::export_state_
     state_interfaces.emplace_back(hardware_interface::StateInterface(
       info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &joints_[i].state.effort));
     state_interfaces.emplace_back(hardware_interface::StateInterface(
+      info_.joints[i].name, "torque", &joints_[i].state.torque));
+    state_interfaces.emplace_back(hardware_interface::StateInterface(
       info_.joints[i].name, "temperature", &joints_[i].state.temperature));
   }
 
@@ -384,6 +424,7 @@ CallbackReturn DynamixelHardware::on_activate(const rclcpp_lifecycle::State & /*
       joints_[i].state.position = 0.0;
       joints_[i].state.velocity = 0.0;
       joints_[i].state.effort = 0.0;
+      joints_[i].state.torque = 0.0;
     }
   }
   read(rclcpp::Time{}, rclcpp::Duration(0, 0));
@@ -461,6 +502,8 @@ return_type DynamixelHardware::read(
           dynamixel_workbench_.convertValue2Radian(group.joint_ids[i], positions[i]) / joint_gearing_[index];
         joints_[index].state.velocity = dynamixel_workbench_.convertValue2Velocity(group.joint_ids[i], velocities[i]);
         joints_[index].state.effort = dynamixel_workbench_.convertValue2Current(currents[i]);
+        joints_[index].state.torque =
+          joints_[index].state.effort * joint_torque_constant_[index] / 1000.0;
         joints_[index].state.temperature = static_cast<double>(temperatures[i]);
       }
     }

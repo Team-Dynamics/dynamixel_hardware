@@ -38,6 +38,7 @@ struct JointValue
   double position{0.0};
   double velocity{0.0};
   double effort{0.0};
+  double torque{0.0};
   double temperature{0.0};
 };
 
@@ -138,8 +139,10 @@ private:
   std::vector<uint8_t> mimic_joint_ids_;
   std::vector<double> mimic_joint_multiplier_;
   std::vector<double> joint_gearing_;
+  std::vector<double> joint_torque_constant_;
   std::vector<std::string> position_mode_;
   std::vector<int32_t> joint_goal_current_;
+  std::vector<uint16_t> joint_model_numbers_;
 
   std::vector<SyncReadGroup> sync_read_groups_;
   std::vector<SyncWriteGroup> sync_write_groups_;
