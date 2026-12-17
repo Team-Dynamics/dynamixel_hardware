@@ -21,6 +21,7 @@
 #include <hardware_interface/handle.hpp>
 #include <hardware_interface/hardware_info.hpp>
 #include <hardware_interface/system_interface.hpp>
+#include <chrono>
 #include <map>
 #include <rclcpp_lifecycle/state.hpp>
 #include <vector>
@@ -71,6 +72,17 @@ struct SyncReadGroup
   uint16_t cur_length;  uint16_t temp_address;
   uint16_t temp_length;  std::vector<uint8_t> joint_ids;
   std::vector<uint> joint_indices;
+  // Register block the sync read covers (also used for single-motor reads)
+  uint16_t start_address{0};
+  uint16_t read_length{0};
+  // Read-loss statistics for the current report window
+  uint64_t reads{0};
+  uint64_t lost{0};
+  uint32_t lost_run{0};
+  uint32_t longest_lost_run{0};
+  uint32_t bus_silent{0};
+  std::map<uint8_t, uint32_t> silent_ids;
+  std::chrono::steady_clock::time_point last_probe{};
 };
 
 struct SyncReadGroupTemp
@@ -132,6 +144,12 @@ private:
   CallbackReturn set_joint_velocities();
   CallbackReturn set_joint_params();
 
+  void apply_raw_state(
+    uint joint_index, uint8_t id, int32_t position, int32_t velocity, int32_t current,
+    int32_t temperature);
+  void read_motors_singly(SyncReadGroup & group);
+  void report_read_losses();
+
   DynamixelWorkbench dynamixel_workbench_;
   std::map<const char * const, const ControlItem *> control_items_;
   std::vector<Joint> joints_;
@@ -147,6 +165,7 @@ private:
   std::vector<SyncReadGroup> sync_read_groups_;
   std::vector<SyncWriteGroup> sync_write_groups_;
   rclcpp::Time last_temperature_read_time_{0, 0, RCL_ROS_TIME};
+  std::chrono::steady_clock::time_point last_loss_report_{std::chrono::steady_clock::now()};
 
   bool torque_enabled_{false};
   ControlMode control_mode_{ControlMode::Position};
