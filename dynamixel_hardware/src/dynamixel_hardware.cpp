@@ -44,6 +44,9 @@ constexpr uint16_t kModelNumberXH430W350 = 1000;
 constexpr uint16_t kModelNumberXH540W270 = 1100;
 constexpr uint16_t kModelNumberPROH42020S300R = 51200;
 constexpr uint16_t kModelNumberPROH42020S300RA = 51201;
+constexpr uint16_t kModelNumberXH540V270 = 1140;
+constexpr uint16_t kModelNumberPROH54100S500RA = 53769;
+constexpr uint16_t kModelNumberPROH54200S500RA = 54025;
 
 double get_torque_constant_nm_per_ampere(uint16_t model_number)
 {
@@ -52,9 +55,17 @@ double get_torque_constant_nm_per_ampere(uint16_t model_number)
       return 2.020;
     case kModelNumberXH430W350:
       return 2.615;
+    // ROBOTIS e-manual: X series stall torque / stall current, PRO series continuous torque /
+    // continuous current (no stall values given), as for the H42 below.
+    case kModelNumberXH540V270:
+      return 3.833;  // 9.2 Nm / 2.4 A at 24 V
     case kModelNumberPROH42020S300R:
     case kModelNumberPROH42020S300RA:
-      return 3.400;
+      return 3.400;  // 5.1 Nm / 1.5 A
+    case kModelNumberPROH54100S500RA:
+      return 4.600;  // 25.3 Nm / 5.5 A
+    case kModelNumberPROH54200S500RA:
+      return 4.806;  // 44.7 Nm / 9.3 A
     default:
       return 0.0;
   }
