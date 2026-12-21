@@ -39,6 +39,11 @@ Note that `joint_ids` parameters must be splited by `,`.
 </hardware>
 ```
 
+Optional: `bus_silent_timeout` (seconds, default `2.0`). If no motor on the bus answers for this long
+(arm power supply off, bus cable unplugged), `read()` returns `ERROR` once with the log line
+`Dynamixel bus silent for N s: arm power off or bus cable unplugged ...`, and ros2_control takes the
+hardware out of service. `0` switches the check off.
+
 - Terminal 1
 
 Launch the `ros2_control` manager for the OpenManipulator-X.
