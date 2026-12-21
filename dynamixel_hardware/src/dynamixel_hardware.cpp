@@ -154,6 +154,20 @@ CallbackReturn DynamixelHardware::on_init(const hardware_interface::HardwareInfo
         joint_goal_current_[i]);
     }
   }
+  auto timeout_it = info_.hardware_parameters.find("bus_silent_timeout");
+  if (timeout_it != info_.hardware_parameters.end()) {
+    bus_watchdog_.set_timeout(BusSilenceWatchdog::Seconds(std::stod(timeout_it->second)));
+  }
+  if (bus_watchdog_.enabled()) {
+    RCLCPP_INFO(
+      rclcpp::get_logger(kDynamixelHardware), "bus_silent_timeout: %.1f s",
+      bus_watchdog_.timeout().count());
+  } else {
+    RCLCPP_WARN(
+      rclcpp::get_logger(kDynamixelHardware),
+      "bus_silent_timeout <= 0: a silent bus (arm power off) is not reported as an error");
+  }
+
   if (
     info_.hardware_parameters.find("use_dummy") != info_.hardware_parameters.end() &&
     info_.hardware_parameters.at("use_dummy") == "true") {
@@ -429,6 +443,7 @@ CallbackReturn DynamixelHardware::on_activate(const rclcpp_lifecycle::State & /*
       joints_[i].state.torque = 0.0;
     }
   }
+  bus_watchdog_.reset(std::chrono::steady_clock::now());
   read(rclcpp::Time{}, rclcpp::Duration(0, 0));
   reset_command();
   write(rclcpp::Time{}, rclcpp::Duration(0, 0));
@@ -464,15 +479,22 @@ return_type DynamixelHardware::read(
     group.reads++;
     if (!dynamixel_workbench_.syncRead(
           group.index, group.joint_ids.data(), group.joint_ids.size(), &log)) {
-      RCLCPP_WARN_THROTTLE(rclcpp::get_logger(kDynamixelHardware), steady_clock, 1000, "syncRead: %s", log);
       group.lost++;
       group.lost_run++;
       group.longest_lost_run = std::max(group.longest_lost_run, group.lost_run);
+      if (bus_watchdog_.tripped()) {
+        // Already reported as "bus silent"; keep trying the sync read quietly to notice recovery.
+        continue;
+      }
+      RCLCPP_WARN_THROTTLE(rclcpp::get_logger(kDynamixelHardware), steady_clock, 1000, "syncRead: %s", log);
       // Find out which motor is silent and keep the others' state fresh.
-      read_motors_singly(group);
+      if (read_motors_singly(group)) {
+        bus_watchdog_.answered(std::chrono::steady_clock::now());
+      }
       continue;
     }
     group.lost_run = 0;
+    bus_watchdog_.answered(std::chrono::steady_clock::now());
 
     bool read_success = true;
 
@@ -513,8 +535,31 @@ return_type DynamixelHardware::read(
     }
   }
 
-  report_read_losses();
-  return return_type::OK;
+  if (!bus_watchdog_.tripped()) {
+    report_read_losses();
+  }
+  return check_bus_silence();
+}
+
+// No motor of any group answered (sync read or single read) for bus_silent_timeout:
+// the arm's power supply is off or the bus cable is unplugged. Returning ERROR makes
+// ros2_control take the hardware out of service (on_error -> UNCONFIGURED), so read()
+// and write() are no longer called. Nothing is written to the motors here.
+// One ERROR line, then at most one per minute if read() keeps being called.
+return_type DynamixelHardware::check_bus_silence()
+{
+  const auto status = bus_watchdog_.check(std::chrono::steady_clock::now());
+  if (!status.silent) {
+    return return_type::OK;
+  }
+  if (status.log) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger(kDynamixelHardware),
+      "Dynamixel bus silent for %.0f s: arm power off or bus cable unplugged. "
+      "No motor answers; read() returns ERROR and ros2_control takes the arm hardware out of service.",
+      status.silent_for);
+  }
+  return return_type::ERROR;
 }
 
 void DynamixelHardware::apply_raw_state(
@@ -533,12 +578,12 @@ void DynamixelHardware::apply_raw_state(
 // Only READS go over the bus here; nothing is written to the motors.
 // Rate-limited, and stops after two silent motors in a row (then the whole bus is silent,
 // not a single motor), because every silent motor costs one packet timeout in the loop.
-void DynamixelHardware::read_motors_singly(SyncReadGroup & group)
+bool DynamixelHardware::read_motors_singly(SyncReadGroup & group)
 {
   constexpr auto kProbeInterval = std::chrono::milliseconds(500);
   const auto now = std::chrono::steady_clock::now();
   if (now - group.last_probe < kProbeInterval || group.read_length <= 4) {
-    return;
+    return false;
   }
   group.last_probe = now;
 
@@ -555,6 +600,7 @@ void DynamixelHardware::read_motors_singly(SyncReadGroup & group)
 
   const char * log = nullptr;
   uint32_t silent_in_a_row = 0;
+  bool any_answered = false;
   for (uint i = 0; i < group.joint_ids.size(); i++) {
     const uint8_t id = group.joint_ids[i];
     if (!dynamixel_workbench_.readRegister(
@@ -562,16 +608,18 @@ void DynamixelHardware::read_motors_singly(SyncReadGroup & group)
       group.silent_ids[id]++;
       if (++silent_in_a_row >= 2) {
         group.bus_silent++;
-        return;
+        return any_answered;
       }
       continue;
     }
     silent_in_a_row = 0;
+    any_answered = true;
     apply_raw_state(
       group.joint_indices[i], id, field(group.pos_address, group.pos_length),
       field(group.vel_address, group.vel_length), field(group.cur_address, group.cur_length),
       field(group.temp_address, group.temp_length));
   }
+  return any_answered;
 }
 
 // Every 10 s, for each group that lost reads: how many, the longest run of lost cycles,

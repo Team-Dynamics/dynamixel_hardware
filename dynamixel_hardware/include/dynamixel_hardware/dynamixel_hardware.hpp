@@ -26,6 +26,7 @@
 #include <rclcpp_lifecycle/state.hpp>
 #include <vector>
 
+#include "dynamixel_hardware/bus_silence_watchdog.hpp"
 #include "dynamixel_hardware/visiblity_control.h"
 #include "rclcpp/macros.hpp"
 
@@ -147,7 +148,8 @@ private:
   void apply_raw_state(
     uint joint_index, uint8_t id, int32_t position, int32_t velocity, int32_t current,
     int32_t temperature);
-  void read_motors_singly(SyncReadGroup & group);
+  bool read_motors_singly(SyncReadGroup & group);
+  return_type check_bus_silence();
   void report_read_losses();
 
   DynamixelWorkbench dynamixel_workbench_;
@@ -166,6 +168,8 @@ private:
   std::vector<SyncWriteGroup> sync_write_groups_;
   rclcpp::Time last_temperature_read_time_{0, 0, RCL_ROS_TIME};
   std::chrono::steady_clock::time_point last_loss_report_{std::chrono::steady_clock::now()};
+  // Whole bus silent for longer than the hardware parameter bus_silent_timeout -> read() ERROR
+  BusSilenceWatchdog bus_watchdog_;
 
   bool torque_enabled_{false};
   ControlMode control_mode_{ControlMode::Position};
